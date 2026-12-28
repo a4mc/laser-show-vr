@@ -26,7 +26,7 @@
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
-  <div id="info">Ohne Musik läuft ein Takt mit 120 BPM. Tasten: Leertaste oder Controller-Trigger wechselt das Muster. Für VR unten „Enter VR“ drücken.</div>
+  <div id="info">Ohne Musik läuft ein Takt mit 120 BPM. Leertaste oder Controller-Trigger wechselt das Muster. Für VR unten „Enter VR“ drücken.</div>
 </div>
 
 <script type="module">
@@ -42,19 +42,23 @@ document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
 
 const scene = new THREE.Scene();
-scene.fog = new THREE.FogExp2(0x000000, 0.03);
-const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 100);
+scene.fog = new THREE.FogExp2(0x000000, 0.02);
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 150);
+// Betrachter steht in der Mitte des Raums, Blick nach vorn
+const rig = new THREE.Group();
+scene.add(rig);
 camera.position.set(0, 1.6, 0);
-scene.add(camera);
+rig.add(camera);
 
-// Dunkler Raum (Kugel von innen) + leichtes Bodenraster
-const ROOM_R = 12;
+// ---------- Raum: 100 m x 100 m, 40 m hoch, Boden bei y = 0 ----------
+const ROOM = { minX: -50, maxX: 50, minY: 0, maxY: 40, minZ: -50, maxZ: 50 };
 const room = new THREE.Mesh(
-  new THREE.SphereGeometry(ROOM_R, 32, 16),
+  new THREE.BoxGeometry(100, 40, 100),
   new THREE.MeshBasicMaterial({ color: 0x050508, side: THREE.BackSide })
 );
+room.position.set(0, 20, 0);
 scene.add(room);
-const grid = new THREE.GridHelper(24, 24, 0x113311, 0x081408);
+const grid = new THREE.GridHelper(100, 50, 0x113311, 0x081408);
 grid.position.y = 0.01;
 scene.add(grid);
 
@@ -73,93 +77,96 @@ function glowTexture() {
 const glowTex = glowTexture();
 const hazeGroup = new THREE.Group();
 scene.add(hazeGroup);
-for (let i = 0; i < 30; i++) {
+for (let i = 0; i < 60; i++) {
   const s = new THREE.Sprite(new THREE.SpriteMaterial({
     map: glowTex,
     color: i % 2 ? 0x44ff66 : 0xff3344,
     transparent: true,
-    opacity: 0.05,
+    opacity: 0.04,
     blending: THREE.AdditiveBlending,
     depthWrite: false
   }));
-  const r = 2 + Math.random() * 7;
+  const r = 4 + Math.random() * 30;
   const a = Math.random() * Math.PI * 2;
-  s.position.set(Math.cos(a) * r, 0.5 + Math.random() * 4, Math.sin(a) * r);
-  s.scale.setScalar(2.5 + Math.random() * 2);
+  s.position.set(Math.cos(a) * r, 2 + Math.random() * 14, Math.sin(a) * r);
+  s.scale.setScalar(4 + Math.random() * 4);
   hazeGroup.add(s);
 }
 
-// ---------- Laser-Emitter (4 Stück an der Wand, Höhe 3.2 m) ----------
+// ---------- Laserquelle: eine, 10 m vor dem Betrachter, 4 m hoch ----------
 const UP = new THREE.Vector3(0, 1, 0);
-const emitters = [];
-for (let e = 0; e < 4; e++) {
-  const a = e * Math.PI / 2 + Math.PI / 4;
-  const p = new THREE.Vector3(Math.cos(a) * 9, 3.2, Math.sin(a) * 9);
-  emitters.push(p);
-  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: glowTex, color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
-  }));
-  glow.position.copy(p);
-  glow.scale.setScalar(0.7);
-  scene.add(glow);
-}
+const EMITTER = new THREE.Vector3(0, 4, -10);
+const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+  map: glowTex, color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+}));
+glow.position.copy(EMITTER);
+glow.scale.setScalar(1);
+scene.add(glow);
 
 // ---------- Strahlen ----------
-const BEAMS_PER = 14;                       // Strahlen pro Emitter
-const beamGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 6, 1, true);
+const BEAMS = 40;
+const beamGeo = new THREE.CylinderGeometry(0.02, 0.02, 1, 6, 1, true);
 const beams = [];
-for (let b = 0; b < BEAMS_PER * emitters.length; b++) {
+for (let k = 0; k < BEAMS; k++) {
   const mat = new THREE.MeshBasicMaterial({
     color: 0x33ff55, transparent: true, opacity: 0.6,
     blending: THREE.AdditiveBlending, depthWrite: false
   });
   const mesh = new THREE.Mesh(beamGeo, mat);
   scene.add(mesh);
-  beams.push({ mesh, mat, e: b % emitters.length, k: Math.floor(b / emitters.length) });
+  beams.push({ mesh, mat, k });
 }
 
-// ---------- Muster: liefern Winkel (yaw, pitch) relativ zur Blickrichtung zur Mitte ----------
+// ---------- Muster: liefern Winkel (yaw, pitch) relativ zur Blickrichtung weg vom Betrachter ----------
 const PATTERNS = [
-  // Fächer, der sanft pendelt
+  // Fächer, der schwingt
   (k, n, t) => ({
-    yaw: (k / (n - 1) - 0.5) * 1.6 + 0.25 * Math.sin(t * 0.8),
-    pitch: 0.15 * Math.sin(t * 1.3 + k)
+    yaw: (k / (n - 1) - 0.5) * 2.4 * (0.6 + 0.4 * Math.sin(t * 0.5)),
+    pitch: 0.4 * Math.sin(t * 1.3 + k * 0.15)
   }),
-  // Wischen, alle Strahlen schwingen
+  // Rotierender Tunnel: Strahlen kreisen auf einem Kegel
+  (k, n, t) => {
+    const a = (k / n) * Math.PI * 2 + t * 1.5;
+    const cone = 0.9 + 0.3 * Math.sin(t * 0.4);
+    return { yaw: cone * Math.sin(a), pitch: cone * Math.cos(a) - 0.2 };
+  },
+  // Wischen: alle Strahlen schwenken von links nach rechts
   (k, n, t) => ({
-    yaw: Math.sin(t * 1.2 + k * 0.15) * 1.1,
-    pitch: Math.cos(t * 0.9 + k * 0.2) * 0.6 - 0.1
+    yaw: Math.sin(t * 1.1 + k * 0.12) * 2.2,
+    pitch: Math.cos(t * 0.7 + k * 0.2) * 0.7
   }),
-  // Spirale, Höhe läuft über die Strahlen
+  // Welle in der Höhe
   (k, n, t) => ({
-    yaw: Math.sin(t * 1.1 + k * 0.35) * 1.2,
-    pitch: (k / (n - 1) - 0.5) * 1.2 * Math.sin(t * 0.7)
-  }),
-  // Welle
-  (k, n, t) => ({
-    yaw: Math.sin(t * 2 + k * 0.6) * 0.9,
-    pitch: Math.sin(t * 2.6 + k * 0.4) * 0.7
+    yaw: (k / (n - 1) - 0.5) * 3,
+    pitch: Math.sin(t * 2 + k * 0.5) * 0.9
   })
 ];
 let patIdx = 0;
 function nextPattern() { patIdx = (patIdx + 1) % PATTERNS.length; }
 
-// Richtung eines Strahls: Blick vom Emitter zur Raummitte, dann drehen und neigen
-function beamDirection(e, k, t) {
-  const O = emitters[e];
-  const base = new THREE.Vector3(-O.x, 0, -O.z).normalize();
-  const { yaw, pitch } = PATTERNS[patIdx](k, BEAMS_PER, t);
+// Richtung eines Strahls: Basis nach vorn (-Z), dann drehen und neigen
+function beamDirection(k, t) {
+  const base = new THREE.Vector3(0, 0, -1);
+  const { yaw, pitch } = PATTERNS[patIdx](k, BEAMS, t);
   const d = base.clone().applyAxisAngle(UP, yaw);
   const right = new THREE.Vector3().crossVectors(d, UP).normalize();
   d.applyAxisAngle(right, pitch).normalize();
   return d;
 }
 
-// Länge bis zur Raumwand (Strahl-Kugel-Schnitt, Startpunkt liegt innen)
+// Länge bis zur Raumwand (Strahl-Quader-Schnitt, Startpunkt liegt innen)
 function rayLength(O, d) {
-  const od = O.dot(d);
-  const oo = O.lengthSq();
-  return -od + Math.sqrt(od * od - (oo - ROOM_R * ROOM_R));
+  let tMax = Infinity;
+  const axes = [
+    [O.x, d.x, ROOM.minX, ROOM.maxX],
+    [O.y, d.y, ROOM.minY, ROOM.maxY],
+    [O.z, d.z, ROOM.minZ, ROOM.maxZ]
+  ];
+  for (const [o, dir, lo, hi] of axes) {
+    if (dir > 1e-6) tMax = Math.min(tMax, (hi - o) / dir);
+    else if (dir < -1e-6) tMax = Math.min(tMax, (lo - o) / dir);
+  }
+  return tMax;
 }
 
 // ---------- Audio ----------
@@ -253,7 +260,8 @@ for (let i = 0; i < 2; i++) {
 }
 
 // ---------- Desktop: Maus ziehen zum Umsehen ----------
-let camYaw = 0, camPitch = 0, dragging = false, lx = 0, ly = 0;
+// Start: Blick leicht nach oben auf die Quelle
+let camYaw = 0, camPitch = 0.24, dragging = false, lx = 0, ly = 0;
 renderer.domElement.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
 window.addEventListener('pointerup', () => { dragging = false; });
 window.addEventListener('pointermove', e => {
@@ -288,14 +296,13 @@ function frame() {
   }
 
   for (const b of beams) {
-    const O = emitters[b.e];
-    const d = beamDirection(b.e, b.k, t);
-    const L = rayLength(O, d);
-    b.mesh.position.copy(O).addScaledVector(d, L / 2);
+    const d = beamDirection(b.k, t);
+    const L = rayLength(EMITTER, d);
+    b.mesh.position.copy(EMITTER).addScaledVector(d, L / 2);
     b.mesh.quaternion.setFromUnitVectors(UP, d);
     b.mesh.scale.set(1, L, 1);
     // Farbe wechselt bei jedem Schlag: Grün und Rot abwechselnd
-    const group = (b.k + b.e + beatCount) % 2;
+    const group = (b.k + beatCount) % 2;
     b.mat.color.copy(group ? RED : GREEN);
     b.mat.opacity = 0.35 + 0.65 * beatEnv;
   }

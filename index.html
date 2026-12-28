@@ -22,7 +22,7 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.2</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.6</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
@@ -117,7 +117,10 @@ for (let i = 0; i < 240; i++) {
   const a = Math.random() * Math.PI * 2;
   s.rotation.x = -Math.PI / 2;
   s.rotation.z = Math.random() * Math.PI;
-  s.position.set(Math.cos(a) * r, 0.35 + Math.random() * 0.4, Math.sin(a) * r);
+  // Dichte nimmt nach oben ab: dicht am Boden, dünn bis etwa 1 m
+  const y = 0.05 + Math.pow(Math.random(), 1.5) * 0.95;
+  s.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
+  s.material.opacity = 0.035 * (1 - y);
   hazeGroup.add(s);
 }
 
@@ -163,18 +166,34 @@ glow.position.copy(EMITTER);
 glow.scale.setScalar(0.35);
 scene.add(glow);
 
+// Drei Quellen: Mitte, 20 m links und 20 m rechts. Mitte und die beiden äußeren wechseln zufällig alle 10 bis 20 Sekunden
+const EMITTERS = [EMITTER, new THREE.Vector3(-20, 4, -20), new THREE.Vector3(20, 4, -20)];
+const glowL = new THREE.Sprite(glow.material.clone());
+glowL.position.copy(EMITTERS[1]);
+glowL.scale.setScalar(0.35);
+scene.add(glowL);
+const glowR = new THREE.Sprite(glow.material.clone());
+glowR.position.copy(EMITTERS[2]);
+glowR.scale.setScalar(0.35);
+scene.add(glowR);
+let outerMode = false;
+let nextModeAt = 10 + Math.random() * 10;
+const ampOf = [1, 0, 0];   // Anteil je Quelle: Mitte, links, rechts
+
 // ---------- Strahlen ----------
 const BEAMS = 60;
 const beamGeo = new THREE.CylinderGeometry(0.02, 0.02, 1, 16, 1, true);   // mehr Segmente: runde Strahlen
 const beams = [];
-for (let k = 0; k < BEAMS; k++) {
+for (let i = 0; i < BEAMS * EMITTERS.length; i++) {
+  const k = i % BEAMS;
+  const e = Math.floor(i / BEAMS);
   const mat = new THREE.MeshBasicMaterial({
     color: 0x33ff55, transparent: true, opacity: 0.6,
     blending: THREE.AdditiveBlending, depthWrite: false
   });
   const mesh = new THREE.Mesh(beamGeo, mat);
   scene.add(mesh);
-  beams.push({ mesh, mat, k });
+  beams.push({ mesh, mat, k, e });
 }
 
 // ---------- Muster: liefern Winkel (yaw, pitch) relativ zur Blickrichtung weg vom Betrachter ----------
@@ -258,7 +277,8 @@ function setupAudio() {
 
 // Beat-Erkennung über die Bässe; ohne Musik ein fester 120-BPM-Takt
 let bassAvg = 0, lastBeat = -1;
-let musicOn = false;   // true nur, wenn wirklich Musik erkannt wird
+let musicOn = false;
+let prevE = 0;   // Bass-Pegel des letzten Frames   // true nur, wenn wirklich Musik erkannt wird
 function detectBeat(now) {
   musicOn = false;
   if (analyser && !audio.paused) {
@@ -269,14 +289,11 @@ function detectBeat(now) {
     e /= 5;
     if (e > 5) {   // Musik kommt an
       musicOn = true;
-      bassAvg = bassAvg * 0.9 + e * 0.1;
-      // Relative Schwelle, damit auch leise Musik erkannt wird
-      if (e > bassAvg * 1.15 && now - lastBeat > 0.3) {
-        lastBeat = now;
-        return true;
-      }
-      // Notfall-Takt, falls über 1 Sekunde kein Beat erkannt wurde
-      if (now - lastBeat > 1.0) {
+      // Beat = plötzlicher Anstieg der Bässe gegenüber dem letzten Frame (kein fester Takt mehr)
+      const rise = e - prevE;
+      prevE = e;
+      bassAvg = bassAvg * 0.95 + e * 0.05;
+      if (rise > 6 && e > bassAvg * 1.1 && now - lastBeat > 0.2) {
         lastBeat = now;
         return true;
       }
@@ -384,6 +401,19 @@ function frame() {
   // Laser nur bei erkannter Musik
   laserAmp += ((musicOn ? 1 : 0) - laserAmp) * Math.min(1, dt * 8);
 
+  // Wechsel: Mitte oder die beiden äußeren Quellen
+  if (now >= nextModeAt) {
+    outerMode = !outerMode;
+    nextModeAt = now + 10 + Math.random() * 10;
+  }
+  // Harter Wechsel, ohne Überblendung
+  ampOf[0] = outerMode ? 0 : 1;
+  ampOf[1] = outerMode ? 1 : 0;
+  ampOf[2] = ampOf[1];
+  glow.material.opacity = ampOf[0];
+  glowL.material.opacity = ampOf[1];
+  glowR.material.opacity = ampOf[2];
+
   // Säulen glühen rot im Bass: schnelles Ein- und Ausfaden, nur bei Musik und nicht zu hell
   for (const g of columnGlow) g.material.opacity = beatEnv * laserAmp * 0.45;
   beatEnv *= Math.exp(-dt * 7);
@@ -398,14 +428,15 @@ function frame() {
 
   for (const b of beams) {
     const d = beamDirection(b.k, t);
-    const L = rayLength(EMITTER, d);
-    b.mesh.position.copy(EMITTER).addScaledVector(d, L / 2);
+    const EM = EMITTERS[b.e];
+    const L = rayLength(EM, d);
+    b.mesh.position.copy(EM).addScaledVector(d, L / 2);
     b.mesh.quaternion.setFromUnitVectors(UP, d);
     b.mesh.scale.set(1, L, 1);    // Farbe wechselt bei jedem Schlag: Grün und Rot abwechselnd
     const group = (b.k + beatCount) % 2;
     b.mat.color.copy(group ? RED : GREEN);
-    b.mat.opacity = (0.35 + 0.65 * beatEnv + 0.3 * waveAmp) * laserAmp;
-    b.mesh.visible = laserAmp > 0.02;
+    b.mat.opacity = (0.35 + 0.65 * beatEnv + 0.3 * waveAmp) * laserAmp * ampOf[b.e];
+    b.mesh.visible = laserAmp * ampOf[b.e] > 0.02;
   }
 
   hazeGroup.rotation.y += dt * 0.02;

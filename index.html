@@ -22,7 +22,7 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.0</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.1</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
@@ -261,14 +261,21 @@ let musicOn = false;   // true nur, wenn wirklich Musik erkannt wird
 function detectBeat(now) {
   musicOn = false;
   if (analyser && !audio.paused) {
+    if (ctx.state === 'suspended') ctx.resume();   // Quest hält den Audio-Kontext manchmal an
     analyser.getByteFrequencyData(freq);
     let e = 0;
     for (let i = 1; i <= 5; i++) e += freq[i];   // tiefe Frequenzen (Bass und Kick)
     e /= 5;
-    if (e > 5) {   // Musik kommt an: auf echte Beats reagieren
+    if (e > 5) {   // Musik kommt an
       musicOn = true;
       bassAvg = bassAvg * 0.9 + e * 0.1;
-      if (e > bassAvg * 1.2 && e > 35 && now - lastBeat > 0.3) {
+      // Relative Schwelle, damit auch leise Musik erkannt wird
+      if (e > bassAvg * 1.15 && now - lastBeat > 0.3) {
+        lastBeat = now;
+        return true;
+      }
+      // Notfall-Takt, falls über 1 Sekunde kein Beat erkannt wurde
+      if (now - lastBeat > 1.0) {
         lastBeat = now;
         return true;
       }

@@ -22,11 +22,12 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.14</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.16</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
   <button id="demo">Demo-Beat starten</button>
+  <label><input type="checkbox" id="nofloor"> Boden ausblenden (schweben)</label>
   <div id="info">Ohne Musik läuft ein Takt mit 120 BPM. Leertaste oder Controller-Trigger wechselt das Muster. Für VR unten „Enter VR“ drücken.</div>
 </div>
 
@@ -78,9 +79,12 @@ function panelTexture() {
   return tex;
 }
 
+// Wände und Decke nutzen dasselbe Material, der Boden ein eigenes, das sich ausblenden lässt
+const wallMat = new THREE.MeshBasicMaterial({ map: panelTexture(), side: THREE.BackSide });
+const floorMat = new THREE.MeshBasicMaterial({ map: wallMat.map, side: THREE.BackSide });
 const room = new THREE.Mesh(
   new THREE.BoxGeometry(100, 40, 100),
-  new THREE.MeshBasicMaterial({ map: panelTexture(), side: THREE.BackSide })
+  [wallMat, wallMat, wallMat, floorMat, wallMat, wallMat]   // Reihenfolge: rechts, links, oben, unten, vorne, hinten
 );
 room.position.set(0, 20, 0);
 scene.add(room);
@@ -303,6 +307,7 @@ function detectBeat(now) {
     let e = 0;
     for (let i = 1; i <= 5; i++) e += freq[i];   // tiefe Frequenzen (Bass und Kick)
     e /= 5;
+    lastLevel = e;
     if (e > 5) {   // Musik kommt an
       musicOn = true;
       // Beat = plötzlicher Anstieg der Bässe gegenüber dem letzten Frame (kein fester Takt mehr)
@@ -326,6 +331,7 @@ function detectBeat(now) {
 // ---------- Demo-Beat: im Browser erzeugt, ohne Datei ----------
 // 120 BPM, Kick auf jeder Zählzeit, Hi-Hat zwischendurch, einfacher Bass
 let demoOn = false, demoStep = 0, demoNext = 0, noiseBuf = null;
+let lastLevel = 0, statusTimer = 0;   // Diagnose: Audio-Status im Fenster
 const DEMO_STEP = 60 / 120 / 4;   // 16tel-Schritt in Sekunden
 
 function makeNoise() {
@@ -413,6 +419,15 @@ playBtn.addEventListener('click', async () => {
     audio.pause();
     playBtn.textContent = 'Musik starten';
   }
+});
+
+// Boden ausblenden: Bodenfläche, Raster und Nebel verschwinden, Strahlen gehen auch unter dem Betrachter durch
+const noFloor = document.getElementById('nofloor');
+noFloor.addEventListener('change', () => {
+  const hide = noFloor.checked;
+  floorMat.visible = !hide;
+  grid.visible = !hide;
+  hazeGroup.visible = !hide;
 });
 
 const demoBtn = document.getElementById('demo');
@@ -509,6 +524,12 @@ function frame() {
   t += dt * 1.2;   // Bewegungstempo
   const now = performance.now() / 1000;
 
+  // Diagnose alle halbe Sekunde: Audio-Status, Pegel, erkannte Musik
+  statusTimer -= dt;
+  if (statusTimer <= 0) {
+    statusTimer = 0.5;
+    info.textContent = `Audio: ${ctx ? ctx.state : 'nicht gestartet'} · Pegel ${Math.round(lastLevel)} · Musik ${musicOn ? 'erkannt' : 'nein'}`;
+  }
   if (demoOn) scheduleDemo();
   if (detectBeat(now)) onBeat();
   // Laser nur bei erkannter Musik

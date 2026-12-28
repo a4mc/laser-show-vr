@@ -22,7 +22,7 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.8</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.10</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
@@ -148,14 +148,17 @@ for (let i = 0; i < 8; i++) {
   glowCol.position.set(x, 1, z);
   scene.add(glowCol);
   columnGlow.push(glowCol);
-  const topG = new THREE.Sprite(new THREE.SpriteMaterial({
-    map: glowTex, color: 0x33ff55, transparent: true, opacity: 0,
-    blending: THREE.AdditiveBlending, depthWrite: false
-  }));
-  topG.position.set(x, 36, z);
-  topG.scale.setScalar(4);
-  scene.add(topG);
-  topGlow.push(topG);
+  // Drei Lampen oben an jeder Säule, alle im Takt der Höhen
+  for (const y of [30, 33, 36]) {
+    const topG = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: 0x33ff55, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    topG.position.set(x, y, z);
+    topG.scale.setScalar(4);
+    scene.add(topG);
+    topGlow.push(topG);
+  }
   for (const y of [6, 14, 22]) {
     const g = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTex, color: i % 2 ? 0x33ff55 : 0xff2233, transparent: true, opacity: 0.5,
@@ -242,12 +245,14 @@ const WAVE = (k, n, t) => {
   return { yaw: 0.5 * Math.sin(ph), pitch: 0.35 * Math.cos(ph) };
 };
 
-function beamDirection(k, t) {
-  const base = new THREE.Vector3(0, 0, 1);   // Basis zum Betrachter hin
+function beamDirection(k, t, e) {
+  // Jede Quelle zielt auf den Betrachter; die Strahlen spannen einen breiten Kegel um ihn
+  const base = new THREE.Vector3(0, 1.6, 0).sub(EMITTERS[e]).normalize();
   const p = PATTERNS[patIdx](k, BEAMS, t);
   const w = WAVE(k, BEAMS, t);
-  const yaw = p.yaw + waveAmp * w.yaw;
-  const pitch = p.pitch + waveAmp * w.pitch;
+  const S = 2.2;   // Kegel breiter aufspannen
+  const yaw = S * (p.yaw + waveAmp * w.yaw);
+  const pitch = S * (p.pitch + waveAmp * w.pitch);
   const d = base.clone().applyAxisAngle(UP, yaw);
   const right = new THREE.Vector3().crossVectors(d, UP).normalize();
   d.applyAxisAngle(right, pitch).normalize();
@@ -449,7 +454,7 @@ function frame() {
   waveAmp = cyc < 2.5 ? Math.sin(Math.PI * cyc / 2.5) : 0;
 
   for (const b of beams) {
-    const d = beamDirection(b.k, t);
+    const d = beamDirection(b.k, t, b.e);
     const EM = EMITTERS[b.e];
     const L = rayLength(EM, d);
     b.mesh.position.copy(EM).addScaledVector(d, L / 2);

@@ -22,7 +22,7 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.1</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.2</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
@@ -38,6 +38,7 @@ const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.xr.enabled = true;
+renderer.xr.setFramebufferScaleFactor(1.5);   // höhere Auflösung im VR-Bild, Strahlen werden schärfer
 document.body.appendChild(renderer.domElement);
 document.body.appendChild(VRButton.createButton(renderer));
 
@@ -164,7 +165,7 @@ scene.add(glow);
 
 // ---------- Strahlen ----------
 const BEAMS = 60;
-const beamGeo = new THREE.CylinderGeometry(0.02, 0.02, 1, 6, 1, true);
+const beamGeo = new THREE.CylinderGeometry(0.02, 0.02, 1, 16, 1, true);   // mehr Segmente: runde Strahlen
 const beams = [];
 for (let k = 0; k < BEAMS; k++) {
   const mat = new THREE.MeshBasicMaterial({

@@ -22,7 +22,7 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.6</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.8</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
@@ -128,7 +128,9 @@ for (let i = 0; i < 240; i++) {
 // ---------- Großraumdisco-Einrichtung ----------
 // Säulen rund um den Raum mit farbigen Leuchtstreifen
 const colMat = new THREE.MeshBasicMaterial({ color: 0x040406 });
-const columnGlow = [];   // rotes Licht am Säulenfuß, pulsiert im Bass
+const columnGlow = [];
+const topGlow = [];      // grünes Licht oben an den Säulen, im Takt der Höhen
+let hiEnv = 0, hiAvg = 0, hiPrev = 0;   // rotes Licht am Säulenfuß, pulsiert im Bass
 for (let i = 0; i < 8; i++) {
   const a = (i / 8) * Math.PI * 2;
   const x = Math.cos(a) * 30, z = Math.sin(a) * 30;
@@ -146,6 +148,14 @@ for (let i = 0; i < 8; i++) {
   glowCol.position.set(x, 1, z);
   scene.add(glowCol);
   columnGlow.push(glowCol);
+  const topG = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex, color: 0x33ff55, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  }));
+  topG.position.set(x, 36, z);
+  topG.scale.setScalar(4);
+  scene.add(topG);
+  topGlow.push(topG);
   for (const y of [6, 14, 22]) {
     const g = new THREE.Sprite(new THREE.SpriteMaterial({
       map: glowTex, color: i % 2 ? 0x33ff55 : 0xff2233, transparent: true, opacity: 0.5,
@@ -293,7 +303,7 @@ function detectBeat(now) {
       const rise = e - prevE;
       prevE = e;
       bassAvg = bassAvg * 0.95 + e * 0.05;
-      if (rise > 6 && e > bassAvg * 1.1 && now - lastBeat > 0.2) {
+      if (rise > 3 && e > bassAvg * 1.03 && now - lastBeat > 0.2) {
         lastBeat = now;
         return true;
       }
@@ -416,6 +426,18 @@ function frame() {
 
   // Säulen glühen rot im Bass: schnelles Ein- und Ausfaden, nur bei Musik und nicht zu hell
   for (const g of columnGlow) g.material.opacity = beatEnv * laserAmp * 0.45;
+
+  // Höhen-Impuls (Bins 20 bis 60) für die grünen Lichter oben
+  if (musicOn) {
+    let h = 0;
+    for (let i = 20; i < 60; i++) h += freq[i];
+    h /= 40;
+    hiAvg = hiAvg * 0.95 + h * 0.05;
+    if (h - hiPrev > 2 && h > hiAvg * 1.05) hiEnv = 1;
+    hiPrev = h;
+  }
+  hiEnv *= Math.exp(-dt * 10);
+  for (const g of topGlow) g.material.opacity = hiEnv * laserAmp * 0.5;
   beatEnv *= Math.exp(-dt * 7);
 
   if (!renderer.xr.isPresenting) {

@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Laser Show</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; font-family: system-ui, sans-serif; color: #eee; }
+  #ui { position: absolute; top: 12px; left: 12px; z-index: 10; background: rgba(0,0,0,.65); padding: 12px; border-radius: 8px; width: 240px; }
+  #ui button { margin-top: 8px; padding: 8px 12px; font-size: 15px; width: 100%; cursor: pointer; }
+  #ui label { font-size: 13px; display: block; margin-top: 8px; }
+  #info { font-size: 12px; opacity: .7; margin-top: 8px; line-height: 1.4; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<div id="ui">
+  <b>Laser Show</b>
+  <label for="file">Eigene Musik (MP3 / OGG)</label>
+  <input type="file" id="file" accept="audio/*">
+  <button id="play">Musik starten</button>
+  <div id="info">Ohne Musik läuft ein Takt mit 120 BPM. Tasten: Leertaste oder Controller-Trigger wechselt das Muster. Für VR unten „Enter VR“ drücken.</div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+
+// ---------- Renderer, Szene, Kamera ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+document.body.appendChild(VRButton.createButton(renderer));
+
+const scene = new THREE.Scene();
+scene.fog = new THREE.FogExp2(0x000000, 0.03);
+const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 100);
+camera.position.set(0, 1.6, 0);
+scene.add(camera);
+
+// Dunkler Raum (Kugel von innen) + leichtes Bodenraster
+const ROOM_R = 12;
+const room = new THREE.Mesh(
+  new THREE.SphereGeometry(ROOM_R, 32, 16),
+  new THREE.MeshBasicMaterial({ color: 0x050508, side: THREE.BackSide })
+);
+scene.add(room);
+const grid = new THREE.GridHelper(24, 24, 0x113311, 0x081408);
+grid.position.y = 0.01;
+scene.add(grid);
+
+// ---------- Haze (Lichtstaub im Raum) ----------
+function glowTexture() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 64;
+  const g = c.getContext('2d');
+  const gr = g.createRadialGradient(32, 32, 0, 32, 32, 32);
+  gr.addColorStop(0, 'rgba(255,255,255,1)');
+  gr.addColorStop(1, 'rgba(255,255,255,0)');
+  g.fillStyle = gr;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.CanvasTexture(c);
+}
+const glowTex = glowTexture();
+const hazeGroup = new THREE.Group();
+scene.add(hazeGroup);
+for (let i = 0; i < 30; i++) {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex,
+    color: i % 2 ? 0x44ff66 : 0xff3344,
+    transparent: true,
+    opacity: 0.05,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false
+  }));
+  const r = 2 + Math.random() * 7;
+  const a = Math.random() * Math.PI * 2;
+  s.position.set(Math.cos(a) * r, 0.5 + Math.random() * 4, Math.sin(a) * r);
+  s.scale.setScalar(2.5 + Math.random() * 2);
+  hazeGroup.add(s);
+}
+
+// ---------- Laser-Emitter (4 Stück an der Wand, Höhe 3.2 m) ----------
+const UP = new THREE.Vector3(0, 1, 0);
+const emitters = [];
+for (let e = 0; e < 4; e++) {
+  const a = e * Math.PI / 2 + Math.PI / 4;
+  const p = new THREE.Vector3(Math.cos(a) * 9, 3.2, Math.sin(a) * 9);
+  emitters.push(p);
+  const glow = new THREE.Sprite(new THREE.SpriteMaterial({
+    map: glowTex, color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
+  }));
+  glow.position.copy(p);
+  glow.scale.setScalar(0.7);
+  scene.add(glow);
+}
+
+// ---------- Strahlen ----------
+const BEAMS_PER = 14;                       // Strahlen pro Emitter
+const beamGeo = new THREE.CylinderGeometry(0.018, 0.018, 1, 6, 1, true);
+const beams = [];
+for (let b = 0; b < BEAMS_PER * emitters.length; b++) {
+  const mat = new THREE.MeshBasicMaterial({
+    color: 0x33ff55, transparent: true, opacity: 0.6,
+    blending: THREE.AdditiveBlending, depthWrite: false
+  });
+  const mesh = new THREE.Mesh(beamGeo, mat);
+  scene.add(mesh);
+  beams.push({ mesh, mat, e: b % emitters.length, k: Math.floor(b / emitters.length) });
+}
+
+// ---------- Muster: liefern Winkel (yaw, pitch) relativ zur Blickrichtung zur Mitte ----------
+const PATTERNS = [
+  // Fächer, der sanft pendelt
+  (k, n, t) => ({
+    yaw: (k / (n - 1) - 0.5) * 1.6 + 0.25 * Math.sin(t * 0.8),
+    pitch: 0.15 * Math.sin(t * 1.3 + k)
+  }),
+  // Wischen, alle Strahlen schwingen
+  (k, n, t) => ({
+    yaw: Math.sin(t * 1.2 + k * 0.15) * 1.1,
+    pitch: Math.cos(t * 0.9 + k * 0.2) * 0.6 - 0.1
+  }),
+  // Spirale, Höhe läuft über die Strahlen
+  (k, n, t) => ({
+    yaw: Math.sin(t * 1.1 + k * 0.35) * 1.2,
+    pitch: (k / (n - 1) - 0.5) * 1.2 * Math.sin(t * 0.7)
+  }),
+  // Welle
+  (k, n, t) => ({
+    yaw: Math.sin(t * 2 + k * 0.6) * 0.9,
+    pitch: Math.sin(t * 2.6 + k * 0.4) * 0.7
+  })
+];
+let patIdx = 0;
+function nextPattern() { patIdx = (patIdx + 1) % PATTERNS.length; }
+
+// Richtung eines Strahls: Blick vom Emitter zur Raummitte, dann drehen und neigen
+function beamDirection(e, k, t) {
+  const O = emitters[e];
+  const base = new THREE.Vector3(-O.x, 0, -O.z).normalize();
+  const { yaw, pitch } = PATTERNS[patIdx](k, BEAMS_PER, t);
+  const d = base.clone().applyAxisAngle(UP, yaw);
+  const right = new THREE.Vector3().crossVectors(d, UP).normalize();
+  d.applyAxisAngle(right, pitch).normalize();
+  return d;
+}
+
+// Länge bis zur Raumwand (Strahl-Kugel-Schnitt, Startpunkt liegt innen)
+function rayLength(O, d) {
+  const od = O.dot(d);
+  const oo = O.lengthSq();
+  return -od + Math.sqrt(od * od - (oo - ROOM_R * ROOM_R));
+}
+
+// ---------- Audio ----------
+const audio = new Audio();
+audio.loop = true;
+let ctx = null, analyser = null, freq = null;
+
+function setupAudio() {
+  if (ctx) return;
+  ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = ctx.createMediaElementSource(audio);
+  analyser = ctx.createAnalyser();
+  analyser.fftSize = 512;
+  freq = new Uint8Array(analyser.frequencyBinCount);
+  src.connect(analyser);
+  analyser.connect(ctx.destination);
+}
+
+// Beat-Erkennung über die Bässe; ohne Musik ein fester 120-BPM-Takt
+let bassAvg = 0, lastBeat = -1;
+function detectBeat(now) {
+  if (analyser && !audio.paused) {
+    analyser.getByteFrequencyData(freq);
+    let e = 0;
+    for (let i = 1; i < 11; i++) e += freq[i];
+    e /= 10;
+    bassAvg = bassAvg * 0.92 + e * 0.08;
+    if (e > bassAvg * 1.3 && e > 70 && now - lastBeat > 0.25) {
+      lastBeat = now;
+      return true;
+    }
+    return false;
+  }
+  if (now - lastBeat >= 0.5) {
+    lastBeat = now;
+    return true;
+  }
+  return false;
+}
+
+// ---------- UI ----------
+const playBtn = document.getElementById('play');
+const fileInput = document.getElementById('file');
+const info = document.getElementById('info');
+
+fileInput.addEventListener('change', e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  audio.src = URL.createObjectURL(f);
+  audio.load();
+  playBtn.textContent = 'Musik starten';
+  info.textContent = `Geladen: ${f.name}`;
+});
+
+playBtn.addEventListener('click', async () => {
+  setupAudio();
+  await ctx.resume();
+  if (!audio.src) {
+    info.textContent = 'Bitte zuerst eine Musikdatei wählen.';
+    return;
+  }
+  if (audio.paused) {
+    await audio.play();
+    playBtn.textContent = 'Musik pausieren';
+  } else {
+    audio.pause();
+    playBtn.textContent = 'Musik starten';
+  }
+});
+
+window.addEventListener('keydown', e => {
+  if (e.code === 'Space') { e.preventDefault(); nextPattern(); }
+  if (e.code === 'KeyM') playBtn.click();
+});
+
+// Beim Start der VR-Session Musik weiterlaufen lassen
+renderer.xr.addEventListener('sessionstart', () => {
+  if (audio.src) {
+    setupAudio();
+    ctx.resume();
+    audio.play().catch(() => {});
+    playBtn.textContent = 'Musik pausieren';
+  }
+});
+
+// Controller-Trigger wechselt das Muster
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  c.addEventListener('selectstart', nextPattern);
+  scene.add(c);
+}
+
+// ---------- Desktop: Maus ziehen zum Umsehen ----------
+let camYaw = 0, camPitch = 0, dragging = false, lx = 0, ly = 0;
+renderer.domElement.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+window.addEventListener('pointerup', () => { dragging = false; });
+window.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  camYaw -= (e.clientX - lx) * 0.004;
+  camPitch = Math.max(-1.2, Math.min(1.2, camPitch - (e.clientY - ly) * 0.004));
+  lx = e.clientX; ly = e.clientY;
+});
+
+// ---------- Animation ----------
+const GREEN = new THREE.Color(0x33ff55);
+const RED = new THREE.Color(0xff2233);
+const clock = new THREE.Clock();
+let t = 0, beatEnv = 0, beatCount = 0;
+
+function onBeat() {
+  beatEnv = 1;
+  beatCount++;
+  if (beatCount % 8 === 0) nextPattern();   // alle 8 Schläge neues Muster
+}
+
+function frame() {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  t += dt;
+  const now = performance.now() / 1000;
+
+  if (detectBeat(now)) onBeat();
+  beatEnv *= Math.exp(-dt * 7);
+
+  if (!renderer.xr.isPresenting) {
+    camera.quaternion.setFromEuler(new THREE.Euler(camPitch, camYaw, 0, 'YXZ'));
+  }
+
+  for (const b of beams) {
+    const O = emitters[b.e];
+    const d = beamDirection(b.e, b.k, t);
+    const L = rayLength(O, d);
+    b.mesh.position.copy(O).addScaledVector(d, L / 2);
+    b.mesh.quaternion.setFromUnitVectors(UP, d);
+    b.mesh.scale.set(1, L, 1);
+    // Farbe wechselt bei jedem Schlag: Grün und Rot abwechselnd
+    const group = (b.k + b.e + beatCount) % 2;
+    b.mat.color.copy(group ? RED : GREEN);
+    b.mat.opacity = 0.35 + 0.65 * beatEnv;
+  }
+
+  hazeGroup.rotation.y += dt * 0.02;
+
+  renderer.render(scene, camera);
+}
+renderer.setAnimationLoop(frame);
+
+window.addEventListener('resize', () => {
+  camera.aspect = window.innerWidth / window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+</script>
+</body>
+</html>

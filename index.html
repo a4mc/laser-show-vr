@@ -22,7 +22,7 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.16</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.17</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
@@ -425,6 +425,7 @@ playBtn.addEventListener('click', async () => {
 const noFloor = document.getElementById('nofloor');
 noFloor.addEventListener('change', () => {
   const hide = noFloor.checked;
+  ROOM.minY = hide ? -Infinity : 0;   // ohne Boden laufen die Strahlen bis zu den Wänden weiter
   floorMat.visible = !hide;
   grid.visible = !hide;
   hazeGroup.visible = !hide;

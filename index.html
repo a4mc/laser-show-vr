@@ -22,10 +22,11 @@
 </head>
 <body>
 <div id="ui">
-  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.10</span>
+  <b>Laser Show</b> <span style="opacity:.6;font-size:12px">v1.14</span>
   <label for="file">Eigene Musik (MP3 / OGG)</label>
   <input type="file" id="file" accept="audio/*">
   <button id="play">Musik starten</button>
+  <button id="demo">Demo-Beat starten</button>
   <div id="info">Ohne Musik läuft ein Takt mit 120 BPM. Leertaste oder Controller-Trigger wechselt das Muster. Für VR unten „Enter VR“ drücken.</div>
 </div>
 
@@ -83,7 +84,7 @@ const room = new THREE.Mesh(
 );
 room.position.set(0, 20, 0);
 scene.add(room);
-const grid = new THREE.GridHelper(100, 50, 0x081408, 0x040a04);
+const grid = new THREE.GridHelper(100, 50, 0x030603, 0x020402);
 grid.position.y = 0.01;
 scene.add(grid);
 
@@ -120,7 +121,7 @@ for (let i = 0; i < 240; i++) {
   // Dichte nimmt nach oben ab: dicht am Boden, dünn bis etwa 1 m
   const y = 0.05 + Math.pow(Math.random(), 1.5) * 0.95;
   s.position.set(Math.cos(a) * r, y, Math.sin(a) * r);
-  s.material.opacity = 0.035 * (1 - y);
+  s.material.opacity = 0.025 * (1 - y);
   hazeGroup.add(s);
 }
 
@@ -296,7 +297,7 @@ let musicOn = false;
 let prevE = 0;   // Bass-Pegel des letzten Frames   // true nur, wenn wirklich Musik erkannt wird
 function detectBeat(now) {
   musicOn = false;
-  if (analyser && !audio.paused) {
+  if (analyser && (demoOn || !audio.paused)) {
     if (ctx.state === 'suspended') ctx.resume();   // Quest hält den Audio-Kontext manchmal an
     analyser.getByteFrequencyData(freq);
     let e = 0;
@@ -320,6 +321,60 @@ function detectBeat(now) {
     return true;
   }
   return false;
+}
+
+// ---------- Demo-Beat: im Browser erzeugt, ohne Datei ----------
+// 120 BPM, Kick auf jeder Zählzeit, Hi-Hat zwischendurch, einfacher Bass
+let demoOn = false, demoStep = 0, demoNext = 0, noiseBuf = null;
+const DEMO_STEP = 60 / 120 / 4;   // 16tel-Schritt in Sekunden
+
+function makeNoise() {
+  const len = Math.floor(ctx.sampleRate * 0.5);
+  const b = ctx.createBuffer(1, len, ctx.sampleRate);
+  const d = b.getChannelData(0);
+  for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+  return b;
+}
+function playKick(time) {
+  const o = ctx.createOscillator();
+  const g = ctx.createGain();
+  o.frequency.setValueAtTime(150, time);
+  o.frequency.exponentialRampToValueAtTime(40, time + 0.12);
+  g.gain.setValueAtTime(1, time);
+  g.gain.exponentialRampToValueAtTime(0.001, time + 0.3);
+  o.connect(g); g.connect(analyser);
+  o.start(time); o.stop(time + 0.3);
+}
+function playHat(time) {
+  const s = ctx.createBufferSource();
+  s.buffer = noiseBuf;
+  const f = ctx.createBiquadFilter();
+  f.type = 'highpass'; f.frequency.value = 7000;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.3, time);
+  g.gain.exponentialRampToValueAtTime(0.001, time + 0.05);
+  s.connect(f); f.connect(g); g.connect(analyser);
+  s.start(time); s.stop(time + 0.06);
+}
+function playBass(time) {
+  const o = ctx.createOscillator();
+  o.type = 'sawtooth'; o.frequency.value = 55;
+  const g = ctx.createGain();
+  g.gain.setValueAtTime(0.25, time);
+  g.gain.exponentialRampToValueAtTime(0.001, time + 0.25);
+  o.connect(g); g.connect(analyser);
+  o.start(time); o.stop(time + 0.25);
+}
+function scheduleDemo() {
+  if (!noiseBuf) noiseBuf = makeNoise();
+  while (demoNext < ctx.currentTime + 0.15) {
+    const s = demoStep % 16;
+    if (s % 4 === 0) playKick(demoNext);
+    if (s % 4 === 2) playHat(demoNext);
+    if (s === 0 || s === 10) playBass(demoNext);
+    demoNext += DEMO_STEP;
+    demoStep++;
+  }
 }
 
 // ---------- UI ----------
@@ -360,6 +415,20 @@ playBtn.addEventListener('click', async () => {
   }
 });
 
+const demoBtn = document.getElementById('demo');
+demoBtn.addEventListener('click', () => {
+  setupAudio();
+  ctx.resume();
+  demoOn = !demoOn;
+  if (demoOn) {
+    demoNext = ctx.currentTime + 0.05;
+    demoStep = 0;
+    demoBtn.textContent = 'Demo-Beat stoppen';
+  } else {
+    demoBtn.textContent = 'Demo-Beat starten';
+  }
+});
+
 window.addEventListener('keydown', e => {
   if (e.code === 'Space') { e.preventDefault(); nextPattern(); }
   if (e.code === 'KeyM') playBtn.click();
@@ -394,6 +463,33 @@ window.addEventListener('pointermove', e => {
   lx = e.clientX; ly = e.clientY;
 });
 
+// ---------- VR: Bewegung mit den Controllern ----------
+// Linker Stick: gehen in Blickrichtung. Rechter Stick: sanft drehen. Der Kopf schaut weiter frei.
+const camDir = new THREE.Vector3();
+function handleVRMovement(dt) {
+  const session = renderer.xr.getSession();
+  if (!session) return;
+  for (const src of session.inputSources) {
+    const gp = src.gamepad;
+    if (!gp || !gp.axes || gp.axes.length < 4) continue;
+    if (src.handedness === 'left') {
+      const x = gp.axes[2], y = gp.axes[3];
+      if (Math.abs(x) > 0.15 || Math.abs(y) > 0.15) {
+        camera.getWorldDirection(camDir);
+        camDir.y = 0;
+        camDir.normalize();
+        const right = new THREE.Vector3().crossVectors(camDir, UP).normalize();
+        const speed = 3;   // Meter pro Sekunde
+        rig.position.addScaledVector(camDir, -y * speed * dt);
+        rig.position.addScaledVector(right, x * speed * dt);
+      }
+    } else if (src.handedness === 'right') {
+      const x = gp.axes[2];
+      if (Math.abs(x) > 0.2) rig.rotation.y -= x * 1.5 * dt;
+    }
+  }
+}
+
 // ---------- Animation ----------
 const GREEN = new THREE.Color(0x33ff55);
 const RED = new THREE.Color(0xff2233);
@@ -409,9 +505,11 @@ function onBeat() {
 
 function frame() {
   const dt = Math.min(clock.getDelta(), 0.1);
+  handleVRMovement(dt);
   t += dt * 1.2;   // Bewegungstempo
   const now = performance.now() / 1000;
 
+  if (demoOn) scheduleDemo();
   if (detectBeat(now)) onBeat();
   // Laser nur bei erkannter Musik
   laserAmp += ((musicOn ? 1 : 0) - laserAmp) * Math.min(1, dt * 8);
@@ -463,7 +561,9 @@ function frame() {
     const group = (b.k + beatCount) % 2;
     b.mat.color.copy(group ? RED : GREEN);
     b.mat.opacity = (0.35 + 0.65 * beatEnv + 0.3 * waveAmp) * laserAmp * ampOf[b.e];
-    b.mesh.visible = laserAmp * ampOf[b.e] > 0.02;
+    // Äußere Quellen zeigen nur jeden zweiten Strahl
+    const outerHalf = b.e > 0 && b.k % 2 === 1;
+    b.mesh.visible = laserAmp * ampOf[b.e] > 0.02 && !outerHalf;
   }
 
   hazeGroup.rotation.y += dt * 0.02;

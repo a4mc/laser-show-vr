@@ -52,22 +52,38 @@ rig.add(camera);
 
 // ---------- Raum: 100 m x 100 m, 40 m hoch, Boden bei y = 0 ----------
 const ROOM = { minX: -50, maxX: 50, minY: 0, maxY: 40, minZ: -50, maxZ: 50 };
+// Wandpaneele als Textur: 20 Spalten x 4 Reihen, mit dunklen Fugen und leicht unterschiedlichen Tönen
+function panelTexture() {
+  const c = document.createElement('canvas');
+  c.width = 2048; c.height = 1024;
+  const g = c.getContext('2d');
+  g.fillStyle = '#050507';
+  g.fillRect(0, 0, c.width, c.height);
+  const cols = 20, rows = 4;
+  const pw = c.width / cols, ph = c.height / rows;
+  for (let i = 0; i < cols; i++) {
+    for (let j = 0; j < rows; j++) {
+      const v = 7 + Math.floor(Math.random() * 4);
+      g.fillStyle = `rgb(${v},${v},${v + 2})`;
+      g.fillRect(i * pw + 8, j * ph + 8, pw - 16, ph - 16);
+      g.strokeStyle = '#050507';
+      g.lineWidth = 8;
+      g.strokeRect(i * pw + 8, j * ph + 8, pw - 16, ph - 16);
+    }
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 const room = new THREE.Mesh(
   new THREE.BoxGeometry(100, 40, 100),
-  new THREE.MeshBasicMaterial({ color: 0x020203, side: THREE.BackSide })
+  new THREE.MeshBasicMaterial({ map: panelTexture(), side: THREE.BackSide })
 );
 room.position.set(0, 20, 0);
 scene.add(room);
 const grid = new THREE.GridHelper(100, 50, 0x081408, 0x040a04);
-grid.position.y = 0.03;
-// Boden bleibt beim Stroboskop dunkel: eigene Fläche, die nicht weiß wird
-const floor = new THREE.Mesh(
-  new THREE.PlaneGeometry(100, 100),
-  new THREE.MeshBasicMaterial({ color: 0x020203 })
-);
-floor.rotation.x = -Math.PI / 2;
-floor.position.y = 0.02;
-scene.add(floor);
+grid.position.y = 0.01;
 scene.add(grid);
 
 // ---------- Haze (Lichtstaub im Raum) ----------
@@ -103,34 +119,34 @@ for (let i = 0; i < 140; i++) {
 }
 
 // ---------- Laserquelle: eine, 10 m vor dem Betrachter, 4 m hoch ----------
+// ---------- Großraumdisco-Einrichtung ----------
+// Säulen rund um den Raum mit farbigen Leuchtstreifen
+const colMat = new THREE.MeshBasicMaterial({ color: 0x0c0c12 });
+for (let i = 0; i < 8; i++) {
+  const a = (i / 8) * Math.PI * 2;
+  const x = Math.cos(a) * 30, z = Math.sin(a) * 30;
+  const col = new THREE.Mesh(new THREE.CylinderGeometry(0.8, 0.8, 40, 12), colMat);
+  col.position.set(x, 20, z);
+  scene.add(col);
+  for (const y of [6, 14, 22]) {
+    const g = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowTex, color: i % 2 ? 0x33ff55 : 0xff2233, transparent: true, opacity: 0.5,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    g.position.set(x, y, z);
+    g.scale.set(3, 3, 1);
+    scene.add(g);
+  }
+}
+
 const UP = new THREE.Vector3(0, 1, 0);
 const EMITTER = new THREE.Vector3(0, 4, -20);   // 20 m vor dir, 4 m hoch
 const glow = new THREE.Sprite(new THREE.SpriteMaterial({
   map: glowTex, color: 0xffffff, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false
 }));
 glow.position.copy(EMITTER);
-glow.scale.setScalar(1);
+glow.scale.setScalar(0.35);
 scene.add(glow);
-
-// Weißes Stroboskoplicht 10 m rechts von der Laserquelle
-const strobe = new THREE.Sprite(new THREE.SpriteMaterial({
-  map: glowTex, color: 0xffffff, transparent: true, opacity: 0,
-  blending: THREE.AdditiveBlending, depthWrite: false
-}));
-strobe.position.set(10, 4, -20);
-strobe.scale.setScalar(3);
-scene.add(strobe);
-
-// Schwacher Lichtkegel vom Stroboskop zum Boden, nur während der Blitze sichtbar
-const cone = new THREE.Mesh(
-  new THREE.ConeGeometry(5, 4, 32, 1, true),
-  new THREE.MeshBasicMaterial({
-    color: 0xffffff, transparent: true, opacity: 0, side: THREE.DoubleSide,
-    blending: THREE.AdditiveBlending, depthWrite: false
-  })
-);
-cone.position.set(10, 2, -20);   // Spitze oben am Stroboskop, Basis auf dem Boden
-scene.add(cone);
 
 // ---------- Strahlen ----------
 const BEAMS = 60;
@@ -227,18 +243,23 @@ function setupAudio() {
 
 // Beat-Erkennung über die Bässe; ohne Musik ein fester 120-BPM-Takt
 let bassAvg = 0, lastBeat = -1;
+let musicOn = false;   // true nur, wenn wirklich Musik erkannt wird
 function detectBeat(now) {
+  musicOn = false;
   if (analyser && !audio.paused) {
     analyser.getByteFrequencyData(freq);
     let e = 0;
-    for (let i = 1; i < 11; i++) e += freq[i];
-    e /= 10;
-    bassAvg = bassAvg * 0.92 + e * 0.08;
-    if (e > bassAvg * 1.3 && e > 70 && now - lastBeat > 0.25) {
-      lastBeat = now;
-      return true;
+    for (let i = 1; i <= 5; i++) e += freq[i];   // tiefe Frequenzen (Bass und Kick)
+    e /= 5;
+    if (e > 5) {   // Musik kommt an: auf echte Beats reagieren
+      musicOn = true;
+      bassAvg = bassAvg * 0.9 + e * 0.1;
+      if (e > bassAvg * 1.2 && e > 35 && now - lastBeat > 0.3) {
+        lastBeat = now;
+        return true;
+      }
+      return false;
     }
-    return false;
   }
   if (now - lastBeat >= 0.5) {
     lastBeat = now;
@@ -257,8 +278,16 @@ fileInput.addEventListener('change', e => {
   if (!f) return;
   audio.src = URL.createObjectURL(f);
   audio.load();
-  playBtn.textContent = 'Musik starten';
   info.textContent = `Geladen: ${f.name}`;
+  // Musik direkt starten (die Dateiauswahl gilt als Nutzereingabe)
+  setupAudio();
+  ctx.resume();
+  audio.play()
+    .then(() => { playBtn.textContent = 'Musik pausieren'; })
+    .catch(() => {
+      playBtn.textContent = 'Musik starten';
+      info.textContent = `Geladen: ${f.name}. Bitte „Musik starten“ drücken.`;
+    });
 });
 
 playBtn.addEventListener('click', async () => {
@@ -316,6 +345,7 @@ const GREEN = new THREE.Color(0x33ff55);
 const RED = new THREE.Color(0xff2233);
 const clock = new THREE.Clock();
 let t = 0, beatEnv = 0, beatCount = 0;
+let laserAmp = 0;   // 0 = Laser aus, 1 = Laser an (weich ein- und ausgeblendet)
 
 function onBeat() {
   beatEnv = 1;
@@ -329,6 +359,8 @@ function frame() {
   const now = performance.now() / 1000;
 
   if (detectBeat(now)) onBeat();
+  // Laser nur bei erkannter Musik
+  laserAmp += ((musicOn ? 1 : 0) - laserAmp) * Math.min(1, dt * 8);
   beatEnv *= Math.exp(-dt * 7);
 
   if (!renderer.xr.isPresenting) {
@@ -339,29 +371,19 @@ function frame() {
   const cyc = now % 8;
   waveAmp = cyc < 2.5 ? Math.sin(Math.PI * cyc / 2.5) : 0;
 
-  // Stroboskop: Sekunde 6 bis 8 jeder 20-Sekunden-Runde, 30 Hz; der Laser pausiert in dieser Zeit
-  const sc = now % 20;
-  const strobeWin = sc >= 6 && sc < 8;
-  const strobeOn = strobeWin && Math.floor(now * 30) % 2 === 0;
-  strobe.material.opacity = strobeOn ? 1 : 0;
-  cone.material.opacity = strobeOn ? 0.12 : 0;
-  // Bei jedem Blitz wird der ganze Raum weiß ausgeleuchtet
-  room.material.color.setHex(strobeOn ? 0xffffff : 0x020203);
   for (const b of beams) {
     const d = beamDirection(b.k, t);
     const L = rayLength(EMITTER, d);
     b.mesh.position.copy(EMITTER).addScaledVector(d, L / 2);
     b.mesh.quaternion.setFromUnitVectors(UP, d);
-    b.mesh.scale.set(1, L, 1);
-    b.mesh.visible = !strobeWin;   // Laser pausiert während des Stroboskops
-    // Farbe wechselt bei jedem Schlag: Grün und Rot abwechselnd
+    b.mesh.scale.set(1, L, 1);    // Farbe wechselt bei jedem Schlag: Grün und Rot abwechselnd
     const group = (b.k + beatCount) % 2;
     b.mat.color.copy(group ? RED : GREEN);
-    b.mat.opacity = 0.35 + 0.65 * beatEnv + 0.3 * waveAmp;
+    b.mat.opacity = (0.35 + 0.65 * beatEnv + 0.3 * waveAmp) * laserAmp;
+    b.mesh.visible = laserAmp > 0.02;
   }
 
   hazeGroup.rotation.y += dt * 0.02;
-
   renderer.render(scene, camera);
 }
 renderer.setAnimationLoop(frame);
